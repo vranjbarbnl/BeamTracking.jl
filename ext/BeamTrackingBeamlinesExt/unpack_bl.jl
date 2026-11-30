@@ -56,7 +56,7 @@ Base.getproperty(up::_SliceUniversalParams{A,F,RD,RF,FIRST,LAST}, key::Symbol) w
   key === :first_slice ? FIRST : key === :last_slice ? LAST : key === :s0 ? (FIRST ? 0 : getfield(up, :s0)) :
   key === :L_slice ? (FIRST && LAST ? getfield(up, :L) : getfield(up, :L_slice)) : getfield(up, key)
 
-Base.@kwdef struct LoweredElement{A,B,C,D,E,F,G,H,I,J,K,L,M,N}
+Base.@kwdef struct LoweredElement{A,B,C,D,E,F,G,H,I,J,K,L,M,N,O}
   universalparams::A
   alignmentparams::B
   bendparams::C
@@ -70,7 +70,8 @@ Base.@kwdef struct LoweredElement{A,B,C,D,E,F,G,H,I,J,K,L,M,N}
   emultipoleparams::K
   emfieldparams::L
   ibsparams::M
-  ref::N
+  beambeamparams::N
+  ref::O
 end
 
 # Step 1: Unpack the element ---------------------------------------------
@@ -104,6 +105,7 @@ function _track!(
   emultipoleparams = nothing
   emfieldparams = nothing
   ibsparams = nothing
+  beambeamparams = nothing
   ignoreparams = nothing
   pdict = getfield(ele, :pdict)
   while true
@@ -114,7 +116,8 @@ function _track!(
                      BMultipoleParams=>bmultipoleparams, PatchParams=>patchparams, ApertureParams=>apertureparams, 
                      MapParams=>mapparams, RFParams=>rfparams, BeamlineParams=>beamlineparams, 
                      FourPotentialParams=>fourpotentialparams, EMultipoleParams=>emultipoleparams, 
-                     EMFieldParams=>emfieldparams, IBSParams=>ibsparams, IgnoreParams=>ignoreparams)
+                     EMFieldParams=>emfieldparams, IBSParams=>ibsparams, BeamBeamParams=>beambeamparams,
+                     IgnoreParams=>ignoreparams)
         isnothing(p) && nameof(G) in (protect::Beamlines.ProtectParams).protected_properties && error("Cannot get $G: parameter group is protected by ProtectParams. This can be unsafely-overridden using `unsafe_getparams`")
       end
     end
@@ -145,6 +148,8 @@ function _track!(
         emfieldparams = isnothing(emfieldparams) ? p : emfieldparams
       elseif T === IBSParams
         ibsparams = isnothing(ibsparams) ? p : ibsparams
+      elseif T === BeamBeamParams
+        beambeamparams = isnothing(beambeamparams) ? p : beambeamparams
       elseif T === IgnoreParams
         ignoreparams = isnothing(ignoreparams) ? p : ignoreparams
       end
@@ -170,6 +175,7 @@ function _track!(
   emultipoleparams = (EMultipoleParams in ig || isnothing(emultipoleparams)) ? nothing : deval(emultipoleparams, context)
   emfieldparams = (EMFieldParams in ig || isnothing(emfieldparams)) ? nothing : deval(emfieldparams, context)
   ibsparams = (IBSParams in ig || isnothing(ibsparams)) ? nothing : deval(ibsparams, context)
+  beambeamparams = (BeamBeamParams in ig || isnothing(beambeamparams)) ? nothing : deval(beambeamparams, context)
   # Same as ele.tracking_method, without another lookup through the parent element
   tm = isnothing(universalparams) ? nothing : universalparams.tracking_method
   !isnothing(tm) || error("LatElement $(ele.name) has no tracking_method set")
@@ -187,6 +193,7 @@ function _track!(
   emultipoleparams = isactive(emultipoleparams) ? emultipoleparams : nothing
   emfieldparams = isactive(emfieldparams) ? emfieldparams : nothing
   ibsparams = isactive(ibsparams) ? ibsparams : nothing
+  beambeamparams = isactive(beambeamparams) ? beambeamparams : nothing
 
   if scalar_params
     universalparams = scalarize(universalparams)
@@ -202,6 +209,7 @@ function _track!(
     emultipoleparams = scalarize(emultipoleparams)
     emfieldparams = scalarize(emfieldparams)
     ibsparams = scalarize(ibsparams)
+    beambeamparams = scalarize(beambeamparams)
     ref = TrackReference(ref.species_ref, scalarize(ref.p_over_q_ref), ref.field_scale)
   end
 
@@ -212,11 +220,12 @@ function _track!(
     !(tm isa SaganCavity) || error("SaganCavity is not compatible with elements with n_slices > 1. Try n_slices = 1 instead")
     isnothing(patchparams) || error("Elements with n_slices > 1 are not compatible with PatchParams. Try n_slices = 1 instead")
     isnothing(mapparams) || error("Elements with n_slices > 1 are not compatible with MapParams. Try n_slices = 1 instead")
+    isnothing(beambeamparams) || error("Elements with n_slices > 1 are not compatible with BeamBeamParams (use n_slice_strong for the strong-beam slices). Try n_slices = 1 instead")
   end
   for k in 1:n_slices
     @noinline universal!(bunch, tm, ele, _SliceUniversalParams(universalparams, k), alignmentparams, bendparams, bmultipoleparams,
                          patchparams, apertureparams, rfparams, beamlineparams, mapparams, fourpotentialparams, emultipoleparams,
-                         emfieldparams, ibsparams, ref, ramp_particle_energy_without_rf, ramp_update_each_particle,
+                         emfieldparams, ibsparams, beambeamparams, ref, ramp_particle_energy_without_rf, ramp_update_each_particle,
                          shift_time, batch_start, sink; kwargs...)
   end
 end
@@ -239,6 +248,7 @@ function universal!(
   emultipoleparams,
   emfieldparams,
   ibsparams,
+  beambeamparams,
   ref,
   ::Val{ramp_particle_energy_without_rf}, 
   ::Val{ramp_update_each_particle},
@@ -395,8 +405,13 @@ function universal!(
   # with the per-particle ramp
   ele = LoweredElement(universalparams, alignmentparams, bendparams, bmultipoleparams, patchparams, apertureparams, rfparams, 
                        beamlineparams, mapparams, fourpotentialparams, emultipoleparams, emfieldparams, ibsparams, 
-                       TrackReference(ref.species_ref, p_over_q_ref, ref.field_scale))
-  kc = @inline fringe_body_fringe(tm, kc, bunch, ele)
+                       beambeamparams, TrackReference(ref.species_ref, p_over_q_ref, ref.field_scale))
+  # A beam-beam element replaces the body (and fringes) of any tracking method (beambeam_bl.jl)
+  if !isnothing(beambeamparams)
+    kc = @inline beambeam(kc, bunch, ele)
+  else
+    kc = @inline fringe_body_fringe(tm, kc, bunch, ele)
+  end
 
   # Exit aperture (only at the element exit) and alignment (at the slice exit)
   exit_apertureparams = universalparams.last_slice ? apertureparams : nothing
